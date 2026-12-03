@@ -26,7 +26,7 @@ FROM projectdiscovery/katana:v1.8.0       AS katana
 FROM projectdiscovery/tlsx:v1.5.0         AS tlsx
 FROM projectdiscovery/cdncheck:v1.4.0    AS cdncheck
 FROM projectdiscovery/asnmap:v1.2.0       AS asnmap
-FROM projectdiscovery/vulnx:v1.0.0        AS vulnx
+FROM projectdiscovery/vulnx:v2.1.0        AS vulnx
 
 FROM alpine:3.24
 
