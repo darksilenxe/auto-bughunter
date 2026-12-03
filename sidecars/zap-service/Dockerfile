@@ -1,7 +1,7 @@
 # ZAP HTTP wrapper service
 # Exposes zap-baseline.py via HTTP endpoints to eliminate Docker socket requirement
 
-FROM zaproxy/zap-stable:2.17.0
+FROM zaproxy/zap-stable:2.17.1
 
 USER root
 
