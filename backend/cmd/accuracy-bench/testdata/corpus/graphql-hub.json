@@ -1,0 +1,16 @@
+{
+  "target": "graphql-hub",
+  "description": "Custom GraphQL-first benchmark target. Focuses on resolver authorization and unsafe mutation behavior.",
+  "baseUrl": "https://graphql-hub.example",
+  "expectedFindings": [
+    { "category": "idor", "endpoint": "/graphql", "parameter": "projectId", "minSeverity": "high", "description": "Resolver returns cross-project data without ownership checks" },
+    { "category": "mass assignment", "endpoint": "/graphql", "parameter": "isAdmin", "minSeverity": "high", "description": "User mutation accepts privileged fields directly from client payload" },
+    { "category": "ssrf", "endpoint": "/graphql", "parameter": "avatarUrl", "minSeverity": "high", "description": "Server-side image fetcher can be pointed to internal hosts" },
+    { "category": "jwt", "endpoint": "/graphql", "minSeverity": "medium", "description": "JWT claim verification weakness in GraphQL auth middleware" },
+    { "category": "xss", "endpoint": "/graphiql", "parameter": "query", "minSeverity": "medium", "description": "Reflected query text in GraphiQL rendering sink" }
+  ],
+  "safeEndpoints": [
+    { "category": "clickjacking", "endpoint": "/graphql", "note": "JSON endpoint; clickjacking checks are not applicable" },
+    { "category": "xss", "endpoint": "/graphql", "note": "Raw GraphQL JSON response should not be treated as reflected XSS" }
+  ]
+}

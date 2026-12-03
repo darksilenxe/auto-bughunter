@@ -14,6 +14,11 @@ probe changes can be measured objectively.
 - `clean-spa.json`, `clean-json-api.json` — **negative controls** with no
   known vulnerabilities. They anchor the false-positive rate; any finding on
   a `safeEndpoints` entry is counted as an FP.
+- `tenant-saas.json`, `legacy-helpdesk.json`, `graphql-hub.json`,
+  `mobile-wallet-api.json` — custom synthetic targets for this repository's
+  golden corpus. They provide stable, internally-controlled coverage across
+  auth flaws, IDOR/BOLA, mass assignment, SSRF, classic injection, and
+  redirect classes.
 
 Manifests intentionally do **not** hard-code exact evidence strings — matching
 uses `(normalized category, normalized path[, parameter, minimum severity])`

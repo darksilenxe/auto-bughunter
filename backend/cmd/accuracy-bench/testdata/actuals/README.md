@@ -15,6 +15,11 @@ The two fixtures checked in here are intentionally minimal:
   Serves as a smoke test for the grading pipeline until real scans are
   wired into the nightly workflow (Phase 0 follow-up).
 
+Additional custom manifests (`tenant-saas`, `legacy-helpdesk`, `graphql-hub`,
+`mobile-wallet-api`) currently have no committed actuals yet; they appear under
+`targetsWithoutActuals` in benchmark reports until their runnable targets are
+deployed and scanned.
+
 **Do not** treat these as claims about current scanner accuracy. They exist
 so the nightly workflow runs green today. Real per-run actuals should be
 produced by the nightly job once vulnerable targets are deployed and the
