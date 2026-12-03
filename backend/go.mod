@@ -3,16 +3,16 @@ module auto-bughunter/backend
 go 1.27
 
 require (
-	github.com/chromedp/cdproto v0.160.3
+	github.com/chromedp/cdproto v0.160.8
 	github.com/chromedp/chromedp v0.24.0
 	github.com/go-pdf/fpdf v0.9.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/neo4j/neo4j-go-driver/v5 v5.28.6
-	github.com/projectdiscovery/wappalyzergo v0.3.10
+	github.com/projectdiscovery/wappalyzergo v0.3.11
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/tmc/langchaingo v0.1.15
-	golang.org/x/crypto v0.58.0
+	golang.org/x/crypto v0.59.0
 	golang.org/x/text v0.44.0
 )
 
