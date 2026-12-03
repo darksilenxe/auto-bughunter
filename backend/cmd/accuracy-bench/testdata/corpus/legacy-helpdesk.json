@@ -1,0 +1,15 @@
+{
+  "target": "legacy-helpdesk",
+  "description": "Custom legacy helpdesk web target with server-rendered forms and classic vulnerable admin tooling.",
+  "baseUrl": "http://legacy-helpdesk.example",
+  "expectedFindings": [
+    { "category": "sqli", "endpoint": "/login", "parameter": "username", "minSeverity": "high", "description": "Login query concatenates username parameter" },
+    { "category": "command injection", "endpoint": "/admin/tools/ping", "parameter": "host", "minSeverity": "critical", "description": "Host diagnostics endpoint executes unsanitized shell input" },
+    { "category": "path traversal", "endpoint": "/attachments/download", "parameter": "file", "minSeverity": "high", "description": "Download path escapes upload directory via traversal sequences" },
+    { "category": "xss", "endpoint": "/tickets/new", "parameter": "subject", "minSeverity": "medium", "description": "Stored XSS through ticket subject rendering" },
+    { "category": "csrf", "endpoint": "/profile/email", "minSeverity": "medium", "description": "Missing anti-CSRF checks on account-email change form" }
+  ],
+  "safeEndpoints": [
+    { "category": "cors", "endpoint": "/health", "note": "Operational health endpoint should not trigger CORS vulnerability claims" }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "target": "mobile-wallet-api",
+  "description": "Custom mobile-wallet backend target covering API auth, account-boundary access, and unsafe utility endpoints.",
+  "baseUrl": "https://mobile-wallet-api.example",
+  "expectedFindings": [
+    { "category": "idor", "endpoint": "/api/v2/wallets/{walletId}/transactions", "minSeverity": "high", "description": "Transaction history accessible across wallet ownership boundaries" },
+    { "category": "sqli", "endpoint": "/api/v2/transactions/search", "parameter": "q", "minSeverity": "high", "description": "Search filter injected into SQL query without parameterization" },
+    { "category": "path traversal", "endpoint": "/api/v2/statements/download", "parameter": "file", "minSeverity": "high", "description": "Statement download reads arbitrary server paths via traversal payloads" },
+    { "category": "redirect", "endpoint": "/api/v2/auth/deeplink", "parameter": "url", "minSeverity": "low", "description": "Open redirect in mobile deeplink return-url handling" },
+    { "category": "jwt", "endpoint": "/api/v2/auth/token", "minSeverity": "medium", "description": "Weak JWT validation and claim verification on token issuance path" }
+  ],
+  "safeEndpoints": [
+    { "category": "clickjacking", "endpoint": "/api/v2/wallets", "note": "API-only JSON endpoint should not require anti-framing headers" },
+    { "category": "xss", "endpoint": "/api/v2/profile", "note": "application/json response should not trigger reflected XSS findings" }
+  ]
+}
