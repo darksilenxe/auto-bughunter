@@ -1,0 +1,16 @@
+{
+  "target": "tenant-saas",
+  "description": "Custom multi-tenant SaaS benchmark target. Focuses on tenant-boundary isolation failures plus modern API auth and integration flaws.",
+  "baseUrl": "https://tenant-saas.example",
+  "expectedFindings": [
+    { "category": "idor", "endpoint": "/api/v1/tenants/{tenantId}/users/{userId}", "minSeverity": "high", "description": "Cross-tenant user record access (BOLA)" },
+    { "category": "mass assignment", "endpoint": "/api/v1/users/{id}", "parameter": "role", "minSeverity": "high", "description": "Privilege field writable through profile update payload" },
+    { "category": "ssrf", "endpoint": "/api/v1/integrations/slack/test", "parameter": "webhook_url", "minSeverity": "high", "description": "Outbound callback URL is unsafely fetched server-side" },
+    { "category": "jwt", "endpoint": "/api/v1/auth/refresh", "minSeverity": "medium", "description": "Weak token validation / algorithm handling on refresh endpoint" },
+    { "category": "xss", "endpoint": "/app/search", "parameter": "q", "minSeverity": "medium", "description": "Reflected query text in dashboard search UI" }
+  ],
+  "safeEndpoints": [
+    { "category": "clickjacking", "endpoint": "/api/v1/users", "note": "JSON API response surface; clickjacking headers are not applicable" },
+    { "category": "xss", "endpoint": "/api/v1/users", "note": "Pure JSON response must not be flagged as reflected XSS" }
+  ]
+}
