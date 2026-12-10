@@ -28,7 +28,7 @@ FROM projectdiscovery/cdncheck:v1.4.0    AS cdncheck
 FROM projectdiscovery/asnmap:v1.2.0       AS asnmap
 FROM projectdiscovery/vulnx:v1.0.0        AS vulnx
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates libc6-compat
 
