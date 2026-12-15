@@ -478,3 +478,54 @@ func TestAdaptOptionsFromDrift_ROISignals(t *testing.T) {
 		t.Fatalf("expected impact goals derived from ROI categories, got %v", adapted.ImpactGoals)
 	}
 }
+
+func TestNormalizeCampaignDispatchStrategy(t *testing.T) {
+	if got := normalizeCampaignDispatchStrategy("oldest-last-run"); got != "oldest_last_run" {
+		t.Fatalf("expected oldest_last_run, got %s", got)
+	}
+	if got := normalizeCampaignDispatchStrategy("OLDest_last_run"); got != "oldest_last_run" {
+		t.Fatalf("expected oldest_last_run, got %s", got)
+	}
+	if got := normalizeCampaignDispatchStrategy("unknown"); got != "due_time" {
+		t.Fatalf("expected due_time fallback, got %s", got)
+	}
+}
+
+func TestPrioritizeDueCampaigns_OldestLastRunFirst(t *testing.T) {
+	now := time.Date(2026, 12, 15, 2, 0, 0, 0, time.UTC)
+	lastRunRecent := now.Add(-1 * time.Hour)
+	lastRunOld := now.Add(-8 * time.Hour)
+	campaigns := []model.AutomationCampaign{
+		{
+			ID:        "due-default",
+			NextRunAt: now.Add(-30 * time.Minute),
+			Options:   model.ScanOptions{CampaignDispatchStrategy: "due_time"},
+		},
+		{
+			ID:        "oldest-recent",
+			NextRunAt: now.Add(-10 * time.Minute),
+			LastRunAt: &lastRunRecent,
+			Options:   model.ScanOptions{CampaignDispatchStrategy: "oldest_last_run"},
+		},
+		{
+			ID:        "oldest-old",
+			NextRunAt: now.Add(-5 * time.Minute),
+			LastRunAt: &lastRunOld,
+			Options:   model.ScanOptions{CampaignDispatchStrategy: "oldest_last_run"},
+		},
+	}
+
+	got := prioritizeDueCampaigns(campaigns)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 campaigns, got %d", len(got))
+	}
+	if got[0].ID != "oldest-old" {
+		t.Fatalf("expected oldest_last_run campaign with oldest last run first, got %s", got[0].ID)
+	}
+	if got[1].ID != "oldest-recent" {
+		t.Fatalf("expected second oldest_last_run campaign next, got %s", got[1].ID)
+	}
+	if got[2].ID != "due-default" {
+		t.Fatalf("expected due_time strategy campaign last, got %s", got[2].ID)
+	}
+}
