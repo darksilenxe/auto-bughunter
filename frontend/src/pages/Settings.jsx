@@ -50,6 +50,8 @@ export default function Settings() {
   const [proxyHealth, setProxyHealth] = useState(null);
   const [environmentError, setEnvironmentError] = useState("");
   const [importError, setImportError] = useState("");
+  const [programSyncBusy, setProgramSyncBusy] = useState(false);
+  const [programSyncStatus, setProgramSyncStatus] = useState("");
   const importRef = useRef(null);
   const [aiConfig, setAIConfig] = useState(() => {
     try {
@@ -220,6 +222,54 @@ export default function Settings() {
       }
     };
     reader.readAsText(file);
+  }
+
+  async function syncProgramsToAutomation() {
+    if (!programs.length) {
+      setProgramSyncStatus("No programs to sync.");
+      return;
+    }
+    setProgramSyncBusy(true);
+    setProgramSyncStatus("");
+    const payload = {
+      defaultIntervalMin: 1440,
+      defaultCampaignDispatchStrategy: "oldest_last_run",
+      programs: programs
+        .filter((program) => program && typeof program.name === "string" && program.name.trim())
+        .map((program) => ({
+          name: program.name.trim(),
+          description: String(program.description || "").trim(),
+          allowedTargets: String(program.allowedTargets || "").trim(),
+          excludeHosts: String(program.excludeHosts || "").trim(),
+          excludePaths: String(program.excludePaths || "").trim(),
+          programRules: String(program.programRules || "").trim(),
+          allowDestructive: !!program.allowDestructive,
+        })),
+    };
+    try {
+      const res = await fetch(`${API_BASE}/api/automation/program-sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-Key": API_KEY, "X-Workspace-ID": WORKSPACE_ID },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (Array.isArray(data?.errors) && data.errors.length) {
+          setProgramSyncStatus(`Program sync failed: ${data.errors[0]?.error || "invalid payload"}`);
+          return;
+        }
+        setProgramSyncStatus(`Program sync failed: ${data?.error || "request rejected"}`);
+        return;
+      }
+      const created = Number(data?.created || 0);
+      const updated = Number(data?.updated || 0);
+      const skipped = Number(data?.skipped || 0);
+      setProgramSyncStatus(`Synced campaigns: created ${created}, updated ${updated}, skipped ${skipped}.`);
+    } catch (err) {
+      setProgramSyncStatus(`Program sync failed: ${err.message || "network error"}`);
+    } finally {
+      setProgramSyncBusy(false);
+    }
   }
 
   function saveAIConfig() {
@@ -569,6 +619,11 @@ export default function Settings() {
                 Export JSON
               </button>
             )}
+            {programs.length > 0 && (
+              <button type="button" className="button-secondary" onClick={syncProgramsToAutomation} disabled={programSyncBusy}>
+                {programSyncBusy ? "Syncing…" : "Sync campaigns"}
+              </button>
+            )}
             <button type="button" className="button-secondary" onClick={() => { setImportError(""); importRef.current?.click(); }}>
               Import JSON
             </button>
@@ -584,6 +639,9 @@ export default function Settings() {
         </div>
         {importError && (
           <p className="error" style={{ marginTop: 8 }}>{importError}</p>
+        )}
+        {programSyncStatus && (
+          <p className={programSyncStatus.toLowerCase().includes("failed") ? "error" : "meta"} style={{ marginTop: 8 }}>{programSyncStatus}</p>
         )}
 
         {programs.length === 0 ? (
