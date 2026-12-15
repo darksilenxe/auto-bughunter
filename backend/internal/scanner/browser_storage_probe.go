@@ -154,12 +154,10 @@ func (s *Service) RunBrowserStorageProbe(
 func (s *Service) collectBrowserStorageJSON(ctx context.Context, ep string) (string, error) {
 	taskCtx, taskCancel := chromedpContext(ctx)
 	defer taskCancel()
-	var storageJSON string
-	err := chromedp.Run(taskCtx,
-		chromedp.Navigate(ep),
-		chromedp.Evaluate(storageCollectJS, &storageJSON),
-	)
-	return storageJSON, err
+	if err := chromedp.Do(taskCtx, chromedp.Navigate(ep)); err != nil {
+		return "", err
+	}
+	return chromedp.Run(taskCtx, chromedp.Evaluate[string](storageCollectJS))
 }
 
 func (s *Service) verifyBrowserStorageFinding(ctx context.Context, ep string, finding model.Finding) (model.Finding, bool) {

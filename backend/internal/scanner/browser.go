@@ -16,6 +16,7 @@ import (
 
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/remote"
 )
 
 // chromedpContext returns a chromedp context. When CHROME_REMOTE_URL is set
@@ -23,11 +24,11 @@ import (
 // long-running headless-shell sidecar via the DevTools protocol instead of
 // trying to launch a local Chromium binary inside the slim backend image.
 func chromedpContext(parent context.Context) (context.Context, context.CancelFunc) {
-	remote := strings.TrimSpace(os.Getenv("CHROME_REMOTE_URL"))
-	if remote == "" {
+	remoteURL := strings.TrimSpace(os.Getenv("CHROME_REMOTE_URL"))
+	if remoteURL == "" {
 		return chromedp.NewContext(parent)
 	}
-	allocCtx, cancelAlloc := chromedp.NewRemoteAllocator(parent, remote)
+	allocCtx, cancelAlloc := remote.NewAllocator(parent, remoteURL)
 	ctx, cancelCtx := chromedp.NewContext(allocCtx)
 	cancel := func() {
 		cancelCtx()
@@ -57,16 +58,11 @@ func headlessChecks(parent context.Context, target string, profile model.ScanAut
 	var links []string
 	var currentURL string
 	var screenshotBuf []byte
-	u, _ := url.Parse(target)
-	host := ""
-	if u != nil {
-		host = u.Hostname()
-	}
 
 	// Intercept XHR/Fetch network requests to discover real SPA API surface.
 	var xhrMu sync.Mutex
 	var xhrEndpoints []DiscoveredEndpoint
-	chromedp.ListenTarget(ctx, func(ev interface{}) {
+	if err := chromedp.Listen(ctx, func(ev any) {
 		switch e := ev.(type) {
 		case *network.EventRequestWillBeSent:
 			rt := e.Type
@@ -95,7 +91,9 @@ func headlessChecks(parent context.Context, target string, profile model.ScanAut
 			}
 			liveQueue.TryEnqueue(method, rawURL, "", ct, nil)
 		}
-	})
+	}); err != nil {
+		return nil, nil, err
+	}
 
 	extraHeaders := make(network.Headers)
 	for key, value := range profile.Headers {
@@ -107,56 +105,48 @@ func headlessChecks(parent context.Context, target string, profile model.ScanAut
 		extraHeaders["User-Agent"] = profile.UserAgent
 	}
 
-	tasks := make(chromedp.Tasks, 0, 10)
-	tasks = append(tasks,
-		network.Enable(),
-		chromedp.ActionFunc(func(ctx context.Context) error {
-			if len(extraHeaders) > 0 {
-				if err := network.SetExtraHTTPHeaders(extraHeaders).Do(ctx); err != nil {
-					return err
-				}
-			}
-			if host == "" {
-				return nil
-			}
-			return seedBrowserCookies(ctx, target, profile.Cookies)
-		}),
-	)
-
-	tasks = append(tasks,
-		chromedp.Navigate(target),
-		chromedp.Title(&title),
-		chromedp.Location(&currentURL),
-		chromedp.Evaluate(`Array.from(document.querySelectorAll('a[href]')).map(a => a.href).slice(0, 100)`, &links),
-		chromedp.Evaluate(`document.querySelectorAll('form').length`, &formCount),
-		chromedp.Evaluate(`Array.from(document.querySelectorAll('form')).filter(f => {
+	err := configureBrowserNetworkSession(ctx, target, extraHeaders, profile.Cookies)
+	if err == nil {
+		err = chromedp.Do(ctx, chromedp.Navigate(target))
+	}
+	if err == nil {
+		title, err = chromedp.Run(ctx, chromedp.Title())
+	}
+	if err == nil {
+		currentURL, err = chromedp.Run(ctx, chromedp.Location())
+	}
+	if err == nil {
+		links, err = chromedp.Run(ctx, chromedp.Evaluate[[]string](`Array.from(document.querySelectorAll('a[href]')).map(a => a.href).slice(0, 100)`))
+	}
+	if err == nil {
+		formCount, err = chromedp.Run(ctx, chromedp.Evaluate[int](`document.querySelectorAll('form').length`))
+	}
+	if err == nil {
+		csrfLikeCount, err = chromedp.Run(ctx, chromedp.Evaluate[int](`Array.from(document.querySelectorAll('form')).filter(f => {
 			const html = f.innerHTML.toLowerCase();
 			return html.includes('csrf') || html.includes('_token') || html.includes('xsrf');
-		}).length`, &csrfLikeCount),
-	)
-
-	// Capture initial screenshot with individual timeout and error recovery.
-	// Use a shorter 5-second timeout for the screenshot to avoid blocking
-	// if the page is slow to render or if network is unreliable.
-	tasks = append(tasks, chromedp.ActionFunc(func(taskCtx context.Context) error {
-		screenshotCtx, cancelScreenshot := context.WithTimeout(taskCtx, 5*time.Second)
+		}).length`))
+	}
+	if err == nil {
+		// Capture initial screenshot with individual timeout and error recovery.
+		// Use a shorter 5-second timeout for the screenshot to avoid blocking
+		// if the page is slow to render or if network is unreliable.
+		screenshotCtx, cancelScreenshot := context.WithTimeout(ctx, 5*time.Second)
 		defer cancelScreenshot()
-		if err := chromedp.CaptureScreenshot(&screenshotBuf).Do(screenshotCtx); err != nil {
+		if shot, shotErr := chromedp.Run(screenshotCtx, chromedp.CaptureScreenshot()); shotErr != nil {
 			// Log the screenshot error but don't fail the entire scan.
 			// The scan can continue without the initial screenshot.
 			if emit != nil {
 				emit(model.ScanEvent{
 					Type:      model.ScanEventInfo,
 					AgentName: "scanner",
-					Message:   fmt.Sprintf("Initial screenshot capture failed: %v (will continue without it)", err),
+					Message:   fmt.Sprintf("Initial screenshot capture failed: %v (will continue without it)", shotErr),
 				})
 			}
-			return nil // Don't propagate error - graceful degradation
+		} else {
+			screenshotBuf = shot
 		}
-		return nil
-	}))
-
-	err := chromedp.Run(ctx, tasks...)
+	}
 	if err != nil {
 		// Log navigation/extraction errors but attempt to continue if we have some data
 		if emit != nil {
@@ -231,33 +221,7 @@ func headlessChecks(parent context.Context, target string, profile model.ScanAut
 		var pageURL string
 		var pageShot []byte
 
-		// Capture screenshot with individual timeout and graceful error handling.
-		// Use separate timeout for screenshot operation (3 seconds) to allow
-		// the page to render even if other operations complete quickly.
-		pageTasks := chromedp.Tasks{
-			chromedp.Navigate(next),
-			chromedp.Location(&pageURL),
-			chromedp.Evaluate(`document.querySelectorAll('form').length`, &pageForms),
-			chromedp.Evaluate(`Array.from(document.querySelectorAll('form')).filter(f => {
-				const html = f.innerHTML.toLowerCase();
-				return html.includes('csrf') || html.includes('_token') || html.includes('xsrf');
-			}).length`, &pageCsrfLike),
-			chromedp.Evaluate(`Array.from(document.querySelectorAll('a[href],script[src],form[action]')).map(el => el.href || el.src || el.action).filter(Boolean).slice(0,100)`, &pageLinks),
-		}
-
-		// Add screenshot capture with isolated error handling
-		pageTasks = append(pageTasks, chromedp.ActionFunc(func(taskCtx context.Context) error {
-			screenshotCtx, cancelScreenshot := context.WithTimeout(taskCtx, 3*time.Second)
-			defer cancelScreenshot()
-			if err := chromedp.CaptureScreenshot(&pageShot).Do(screenshotCtx); err != nil {
-				// Log screenshot failure for this page but continue
-				// Other page data (forms, links) will still be collected
-				return nil // Don't fail - screenshot is optional for per-page crawl
-			}
-			return nil
-		}))
-
-		if err := chromedp.Run(ctx, pageTasks...); err != nil {
+		if err := chromedp.Do(ctx, chromedp.Navigate(next)); err != nil {
 			// Check if context deadline exceeded to avoid spam logging
 			if err == context.DeadlineExceeded {
 				if emit != nil {
@@ -270,6 +234,34 @@ func headlessChecks(parent context.Context, target string, profile model.ScanAut
 			}
 			continue
 		}
+		var err error
+		pageURL, err = chromedp.Run(ctx, chromedp.Location())
+		if err != nil {
+			continue
+		}
+		pageForms, err = chromedp.Run(ctx, chromedp.Evaluate[int](`document.querySelectorAll('form').length`))
+		if err != nil {
+			continue
+		}
+		pageCsrfLike, err = chromedp.Run(ctx, chromedp.Evaluate[int](`Array.from(document.querySelectorAll('form')).filter(f => {
+			const html = f.innerHTML.toLowerCase();
+			return html.includes('csrf') || html.includes('_token') || html.includes('xsrf');
+		}).length`))
+		if err != nil {
+			continue
+		}
+		pageLinks, err = chromedp.Run(ctx, chromedp.Evaluate[[]string](`Array.from(document.querySelectorAll('a[href],script[src],form[action]')).map(el => el.href || el.src || el.action).filter(Boolean).slice(0,100)`))
+		if err != nil {
+			continue
+		}
+		// Capture screenshot with individual timeout and graceful error handling.
+		// Use separate timeout for screenshot operation (3 seconds) to allow
+		// the page to render even if other operations complete quickly.
+		screenshotCtx, cancelScreenshot := context.WithTimeout(ctx, 3*time.Second)
+		if shot, shotErr := chromedp.Run(screenshotCtx, chromedp.CaptureScreenshot()); shotErr == nil {
+			pageShot = shot
+		}
+		cancelScreenshot()
 
 		visitedPages++
 		totalForms += pageForms

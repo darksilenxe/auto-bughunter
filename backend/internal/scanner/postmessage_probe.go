@@ -191,14 +191,14 @@ func (s *Service) RunPostMessageProbe(
 func (s *Service) collectPostMessageEvents(ctx context.Context, ep string) (string, error) {
 	taskCtx, taskCancel := chromedpContext(ctx)
 	defer taskCancel()
-	var collected string
-	err := chromedp.Run(taskCtx,
+	if err := chromedp.Do(taskCtx,
 		chromedp.Navigate(ep),
-		chromedp.Evaluate(postMessageListenerJS, nil),
-		chromedp.Evaluate(postMessageTriggerJS, nil),
-		chromedp.Evaluate(postMessageCollectJS, &collected),
-	)
-	return collected, err
+		chromedp.Evaluate[chromedp.Void](postMessageListenerJS),
+		chromedp.Evaluate[chromedp.Void](postMessageTriggerJS),
+	); err != nil {
+		return "", err
+	}
+	return chromedp.Run(taskCtx, chromedp.Evaluate[string](postMessageCollectJS))
 }
 
 func classifyPostMessageLeak(collected string, sensitivePatterns []string) (string, string, bool) {

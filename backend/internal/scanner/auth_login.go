@@ -123,17 +123,7 @@ func bootstrapStandardAuthProfile(parent context.Context, target string, profile
 		extraHeaders["User-Agent"] = profile.UserAgent
 	}
 
-	if err := chromedp.Run(ctx,
-		network.Enable(),
-		chromedp.ActionFunc(func(ctx context.Context) error {
-			if len(extraHeaders) > 0 {
-				if err := network.SetExtraHTTPHeaders(extraHeaders).Do(ctx); err != nil {
-					return err
-				}
-			}
-			return seedBrowserCookies(ctx, target, profile.Cookies)
-		}),
-	); err != nil {
+	if err := configureBrowserNetworkSession(ctx, target, extraHeaders, profile.Cookies); err != nil {
 		return profile, []model.Finding{{
 			ID:             "standard-auth-bootstrap-error",
 			Category:       "coverage",
@@ -146,42 +136,39 @@ func bootstrapStandardAuthProfile(parent context.Context, target string, profile
 	}
 
 	for _, loginURL := range candidateLoginURLs(target, profile, scanScope) {
-		var submit loginFormSubmitResult
-		navigateActions := []chromedp.Action{
-			chromedp.Navigate(loginURL),
+		if err := chromedp.Do(ctx, chromedp.Navigate(loginURL)); err != nil {
+			continue
 		}
 		if delay := loginBootstrapInitialDelay(profile); delay > 0 {
-			navigateActions = append(navigateActions, chromedp.Sleep(delay))
-		}
-		if err := chromedp.Run(ctx, navigateActions...); err != nil {
-			continue
+			if err := chromedp.Do(ctx, chromedp.Sleep(delay)); err != nil {
+				continue
+			}
 		}
 		if hasCustomLoginSteps(profile) {
 			stepResult, err := runCustomLoginSteps(ctx, profile)
 			if err != nil || !stepResult.OK {
 				continue
 			}
-			submit = stepResult
 		} else {
-			if err := chromedp.Run(ctx,
-				chromedp.Evaluate(buildLoginBootstrapScript(profile.Username, profile.Password), &submit),
-			); err != nil || !submit.OK {
+			result, err := chromedp.Run(ctx, chromedp.Evaluate[loginFormSubmitResult](buildLoginBootstrapScript(profile.Username, profile.Password)))
+			if err != nil || !result.OK {
 				continue
 			}
 		}
-		var currentURL string
-		if err := chromedp.Run(ctx,
-			chromedp.Sleep(loginBootstrapPostDelay),
-			chromedp.Location(&currentURL),
-		); err != nil {
+		if err := chromedp.Do(ctx, chromedp.Sleep(loginBootstrapPostDelay)); err != nil {
 			continue
 		}
-
-		cookies, err := network.GetCookies().WithURLs([]string{target, loginURL, currentURL}).Do(ctx)
+		currentURL, err := chromedp.Run(ctx, chromedp.Location())
 		if err != nil {
 			continue
 		}
-		sessionCookies := extractBrowserCookies(cookies)
+		cookiesResult, err := chromedp.Call(ctx, network.GetCookies, network.GetCookiesParams{
+			URLs: []string{target, loginURL, currentURL},
+		})
+		if err != nil {
+			continue
+		}
+		sessionCookies := extractBrowserCookies(cookiesResult.Cookies)
 		if len(sessionCookies) == 0 {
 			continue
 		}
@@ -286,7 +273,8 @@ func runCustomLoginSteps(ctx context.Context, profile model.ScanAuthProfile) (lo
 			if err != nil {
 				return loginFormSubmitResult{}, err
 			}
-			if err := chromedp.Run(ctx, chromedp.Evaluate(script, &result)); err != nil {
+			result, err = chromedp.Run(ctx, chromedp.Evaluate[loginFormSubmitResult](script))
+			if err != nil {
 				return loginFormSubmitResult{}, err
 			}
 			if !result.OK && !step.Optional {
@@ -298,7 +286,8 @@ func runCustomLoginSteps(ctx context.Context, profile model.ScanAuthProfile) (lo
 			if err != nil {
 				return loginFormSubmitResult{}, err
 			}
-			if err := chromedp.Run(ctx, chromedp.Evaluate(script, &result)); err != nil {
+			result, err = chromedp.Run(ctx, chromedp.Evaluate[loginFormSubmitResult](script))
+			if err != nil {
 				return loginFormSubmitResult{}, err
 			}
 			if !result.OK && !step.Optional {
@@ -306,7 +295,7 @@ func runCustomLoginSteps(ctx context.Context, profile model.ScanAuthProfile) (lo
 			}
 		case "wait":
 			if step.WaitMillis > 0 {
-				if err := chromedp.Run(ctx, chromedp.Sleep(time.Duration(step.WaitMillis)*time.Millisecond)); err != nil {
+				if err := chromedp.Do(ctx, chromedp.Sleep(time.Duration(step.WaitMillis)*time.Millisecond)); err != nil {
 					return loginFormSubmitResult{}, err
 				}
 			}
@@ -359,6 +348,20 @@ func resolveLoginStepValue(value, username, password string) string {
 	return resolved
 }
 
+func configureBrowserNetworkSession(ctx context.Context, target string, extraHeaders network.Headers, cookies map[string]string) error {
+	if _, err := chromedp.Call(ctx, network.Enable, network.EnableParams{}); err != nil {
+		return err
+	}
+	if len(extraHeaders) > 0 {
+		if _, err := chromedp.Call(ctx, network.SetExtraHTTPHeaders, network.SetExtraHTTPHeadersParams{
+			Headers: extraHeaders,
+		}); err != nil {
+			return err
+		}
+	}
+	return seedBrowserCookies(ctx, target, cookies)
+}
+
 func seedBrowserCookies(ctx context.Context, target string, cookies map[string]string) error {
 	if len(cookies) == 0 {
 		return nil
@@ -372,10 +375,13 @@ func seedBrowserCookies(ctx context.Context, target string, cookies map[string]s
 		return nil
 	}
 	for name, value := range cookies {
-		if err := network.SetCookie(name, value).
-			WithDomain(host).
-			WithHTTPOnly(false).
-			Do(ctx); err != nil {
+		httpOnly := false
+		if _, err := chromedp.Call(ctx, network.SetCookie, network.SetCookieParams{
+			Name:     name,
+			Value:    value,
+			Domain:   host,
+			HTTPOnly: &httpOnly,
+		}); err != nil {
 			return err
 		}
 	}
