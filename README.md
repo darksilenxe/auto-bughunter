@@ -129,6 +129,10 @@ scanner→target traffic is a property of the target, not of this tool.
   `surface*`, `paramDiscovery*`, `evidence*`, and `calibration*`
   (Phase 4 confidence calibration).
 - Asynchronous scan jobs with multi-agent orchestration
+- Automation ingestion hook: `POST /api/automation/program-sync` ingests
+  program target lists (JSON feed/export), auto-upserts campaigns, and supports
+  `campaignDispatchStrategy=oldest_last_run` for Wildfire-style oldest-data-first
+  scheduling.
 - PostgreSQL-backed scan persistence
 - Optional Neo4j-backed attack-graph persistence for visualization replay
 - Authenticated scan profiles (headers, cookies, basic auth, user-agent)
