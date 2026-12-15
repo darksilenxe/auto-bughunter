@@ -74,18 +74,7 @@ func ValidateFindingWithBrowser(
 		extraHeaders["User-Agent"] = auth.UserAgent
 	}
 
-	setupTasks := chromedp.Tasks{
-		network.Enable(),
-		chromedp.ActionFunc(func(setupCtx context.Context) error {
-			if len(extraHeaders) > 0 {
-				if err := network.SetExtraHTTPHeaders(extraHeaders).Do(setupCtx); err != nil {
-					return err
-				}
-			}
-			return seedBrowserCookies(setupCtx, targetURL, auth.Cookies)
-		}),
-	}
-	if err := chromedp.Run(browserCtx, setupTasks...); err != nil {
+	if err := configureBrowserNetworkSession(browserCtx, targetURL, extraHeaders, auth.Cookies); err != nil {
 		// Browser unavailable — degrade gracefully.
 		return nil, nil
 	}
@@ -97,11 +86,10 @@ func ValidateFindingWithBrowser(
 	}
 
 	// Navigate to the probe URL and wait for JS to settle.
-	settleTasks := chromedp.Tasks{
+	if err := chromedp.Do(browserCtx,
 		chromedp.Navigate(afterURL),
-		chromedp.Sleep(browserValidationSettleMs * time.Millisecond),
-	}
-	if err := chromedp.Run(browserCtx, settleTasks...); err != nil {
+		chromedp.Sleep(browserValidationSettleMs*time.Millisecond),
+	); err != nil {
 		// Probe navigation failed; return partial result with empty delta.
 		return &model.BrowserValidationResult{Before: before}, nil
 	}
@@ -141,30 +129,34 @@ func takeDOMPageSnapshot(
 	var scriptSrcs []string
 	var screenshotBuf []byte
 
-	collectTasks := chromedp.Tasks{
-		chromedp.Location(&currentURL),
-		chromedp.Title(&title),
-		chromedp.OuterHTML("html", &outerHTML, chromedp.ByQuery),
-		chromedp.Evaluate(`document.body ? document.body.innerText : ""`, &visibleText),
-		chromedp.Evaluate(`document.querySelectorAll('form').length`, &formCount),
-		chromedp.Evaluate(`document.querySelectorAll('input').length`, &inputCount),
-		chromedp.Evaluate(
-			`Array.from(document.querySelectorAll('script[src]')).map(s => s.src).filter(Boolean)`,
-			&scriptSrcs,
-		),
-	}
-
-	// Screenshot with its own short timeout so a slow render does not stall.
-	collectTasks = append(collectTasks, chromedp.ActionFunc(func(taskCtx context.Context) error {
-		ssCtx, cancelSS := context.WithTimeout(taskCtx, browserSnapshotTimeout)
-		defer cancelSS()
-		_ = chromedp.CaptureScreenshot(&screenshotBuf).Do(ssCtx)
-		return nil
-	}))
-
-	if err := chromedp.Run(browserCtx, collectTasks...); err != nil {
+	var err error
+	if currentURL, err = chromedp.Run(browserCtx, chromedp.Location()); err != nil {
 		return snap, err
 	}
+	if title, err = chromedp.Run(browserCtx, chromedp.Title()); err != nil {
+		return snap, err
+	}
+	if outerHTML, err = chromedp.Run(browserCtx, chromedp.OuterHTML(chromedp.CSS("html"))); err != nil {
+		return snap, err
+	}
+	if visibleText, err = chromedp.Run(browserCtx, chromedp.Evaluate[string](`document.body ? document.body.innerText : ""`)); err != nil {
+		return snap, err
+	}
+	if formCount, err = chromedp.Run(browserCtx, chromedp.Evaluate[int](`document.querySelectorAll('form').length`)); err != nil {
+		return snap, err
+	}
+	if inputCount, err = chromedp.Run(browserCtx, chromedp.Evaluate[int](`document.querySelectorAll('input').length`)); err != nil {
+		return snap, err
+	}
+	if scriptSrcs, err = chromedp.Run(browserCtx, chromedp.Evaluate[[]string](
+		`Array.from(document.querySelectorAll('script[src]')).map(s => s.src).filter(Boolean)`,
+	)); err != nil {
+		return snap, err
+	}
+	// Screenshot with its own short timeout so a slow render does not stall.
+	ssCtx, cancelSS := context.WithTimeout(browserCtx, browserSnapshotTimeout)
+	defer cancelSS()
+	screenshotBuf, _ = chromedp.Run(ssCtx, chromedp.CaptureScreenshot())
 
 	if currentURL != "" {
 		snap.URL = currentURL

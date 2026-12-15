@@ -126,11 +126,7 @@ func (s *Service) RunDOMXSSProbe(
 		}
 		blCtx, blCancel := chromedpContext(ctx)
 		var blTitle, blBody string
-		_ = chromedp.Run(blCtx,
-			chromedp.Navigate(ep),
-			chromedp.Title(&blTitle),
-			chromedp.InnerHTML("body", &blBody, chromedp.ByQuery),
-		)
+		blTitle, blBody, _ = captureDOMXSSPage(blCtx, ep)
 		blCancel()
 		endpointBaselines[ep] = baseline{title: blTitle, body: blBody, shape: ClassifyResponseShape(sample.Header)}
 		filteredCandidates = append(filteredCandidates, ep)
@@ -161,11 +157,7 @@ func (s *Service) RunDOMXSSProbe(
 			taskCtx, taskCancel := chromedpContext(ctx)
 			var titleVal, bodyText string
 
-			err := chromedp.Run(taskCtx,
-				chromedp.Navigate(targetURL),
-				chromedp.Title(&titleVal),
-				chromedp.InnerHTML("body", &bodyText, chromedp.ByQuery),
-			)
+			titleVal, bodyText, err := captureDOMXSSPage(taskCtx, targetURL)
 			taskCancel()
 
 			if err != nil {
@@ -244,12 +236,7 @@ func (s *Service) RunDOMXSSProbe(
 					Exec: func(dctx context.Context, altPayload string) (*http.Response, []byte, error) {
 						altCtx, altCancel := chromedpContext(dctx)
 						defer altCancel()
-						var altTitle, altBody string
-						err := chromedp.Run(altCtx,
-							chromedp.Navigate(ep+"#"+altPayload),
-							chromedp.Title(&altTitle),
-							chromedp.InnerHTML("body", &altBody, chromedp.ByQuery),
-						)
+						altTitle, altBody, err := captureDOMXSSPage(altCtx, ep+"#"+altPayload)
 						if err != nil {
 							return nil, nil, err
 						}
@@ -279,6 +266,21 @@ func (s *Service) RunDOMXSSProbe(
 }
 
 const domXSSObservationSeparator = "\n<!--abh-domxss-separator-->\n"
+
+func captureDOMXSSPage(ctx context.Context, pageURL string) (string, string, error) {
+	if err := chromedp.Do(ctx, chromedp.Navigate(pageURL)); err != nil {
+		return "", "", err
+	}
+	title, err := chromedp.Run(ctx, chromedp.Title())
+	if err != nil {
+		return "", "", err
+	}
+	body, err := chromedp.Run(ctx, chromedp.InnerHTML(chromedp.CSS("body")))
+	if err != nil {
+		return "", "", err
+	}
+	return title, body, nil
+}
 
 func domXSSPayloadFragment(hash string) string {
 	return strings.TrimPrefix(hash, "#")
