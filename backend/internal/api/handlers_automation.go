@@ -213,6 +213,410 @@ func (s *Server) handleAutomationCampaigns(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+type flexStringList []string
+
+func (l *flexStringList) UnmarshalJSON(data []byte) error {
+	raw := strings.TrimSpace(string(data))
+	if raw == "" || raw == "null" {
+		*l = nil
+		return nil
+	}
+	switch raw[0] {
+	case '[':
+		var values []string
+		if err := json.Unmarshal([]byte(raw), &values); err != nil {
+			return err
+		}
+		*l = flexStringList(normalizeFlexibleStringList(values))
+		return nil
+	case '"':
+		var value string
+		if err := json.Unmarshal([]byte(raw), &value); err != nil {
+			return err
+		}
+		*l = flexStringList(splitFlexibleList(value))
+		return nil
+	default:
+		return fmt.Errorf("expected string or array")
+	}
+}
+
+type automationProgramSyncRequest struct {
+	DefaultIntervalMin              int                           `json:"defaultIntervalMin,omitempty"`
+	DefaultScheduleType             string                        `json:"defaultScheduleType,omitempty"`
+	DefaultScheduleValue            string                        `json:"defaultScheduleValue,omitempty"`
+	DefaultRunWindow                string                        `json:"defaultRunWindow,omitempty"`
+	DefaultBlackoutWindows          flexStringList                `json:"defaultBlackoutWindows,omitempty"`
+	DefaultPolicyPack               string                        `json:"defaultPolicyPack,omitempty"`
+	DefaultCampaignDispatchStrategy string                        `json:"defaultCampaignDispatchStrategy,omitempty"`
+	DefaultOptions                  model.ScanOptions             `json:"defaultOptions,omitempty"`
+	DefaultAuthProfile              model.ScanAuthProfile         `json:"defaultAuthProfile,omitempty"`
+	DefaultActive                   bool                          `json:"defaultActive,omitempty"`
+	AuthorizationApproval           model.AuthorizationApproval   `json:"authorizationApproval,omitempty"`
+	AuthorizationEvidence           []model.AuthorizationEvidence `json:"authorizationEvidence,omitempty"`
+	Programs                        []automationProgramSyncItem   `json:"programs"`
+}
+
+type automationProgramSyncItem struct {
+	Name                  string                        `json:"name"`
+	Description           string                        `json:"description,omitempty"`
+	AllowedTargets        flexStringList                `json:"allowedTargets,omitempty"`
+	IncludeHosts          flexStringList                `json:"includeHosts,omitempty"`
+	ExcludeHosts          flexStringList                `json:"excludeHosts,omitempty"`
+	ExcludePaths          flexStringList                `json:"excludePaths,omitempty"`
+	ProgramRules          flexStringList                `json:"programRules,omitempty"`
+	Notes                 string                        `json:"notes,omitempty"`
+	AllowDestructive      bool                          `json:"allowDestructive,omitempty"`
+	Active                *bool                         `json:"active,omitempty"`
+	IntervalMin           int                           `json:"intervalMin,omitempty"`
+	ScheduleType          string                        `json:"scheduleType,omitempty"`
+	ScheduleValue         string                        `json:"scheduleValue,omitempty"`
+	RunWindow             string                        `json:"runWindow,omitempty"`
+	BlackoutWindows       flexStringList                `json:"blackoutWindows,omitempty"`
+	PolicyPack            string                        `json:"policyPack,omitempty"`
+	AuthProfile           model.ScanAuthProfile         `json:"authProfile,omitempty"`
+	Options               model.ScanOptions             `json:"options,omitempty"`
+	AuthorizationApproval model.AuthorizationApproval   `json:"authorizationApproval,omitempty"`
+	AuthorizationEvidence []model.AuthorizationEvidence `json:"authorizationEvidence,omitempty"`
+}
+
+func (s *Server) handleAutomationProgramSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	workspaceID := firstNonEmpty(workspaceFromRequest(r), workspaceFromHeader(r), "default")
+	if !canAccessWorkspaceForRequest(r.Context(), workspaceID) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "workspace access denied"})
+		return
+	}
+	var req automationProgramSyncRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		return
+	}
+	if len(req.Programs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "programs must include at least one entry"})
+		return
+	}
+	defaultInterval := req.DefaultIntervalMin
+	if defaultInterval <= 0 {
+		defaultInterval = 1440
+	}
+	if defaultInterval < 5 || defaultInterval > 10080 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "defaultIntervalMin must be between 5 and 10080"})
+		return
+	}
+	defaultScheduleType := normalizeScheduleType(req.DefaultScheduleType)
+	defaultScheduleValue := strings.TrimSpace(req.DefaultScheduleValue)
+	defaultRunWindow := strings.TrimSpace(req.DefaultRunWindow)
+	defaultBlackoutWindows := normalizeFlexibleStringList([]string(req.DefaultBlackoutWindows))
+	if err := validateCampaignSchedule(defaultScheduleType, defaultScheduleValue, defaultRunWindow, defaultBlackoutWindows); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid default schedule: " + err.Error()})
+		return
+	}
+	defaultPolicyPack := normalizePolicyPackName(req.DefaultPolicyPack)
+	defaultDispatchStrategy := normalizeCampaignDispatchStrategy(firstNonEmpty(req.DefaultCampaignDispatchStrategy, req.DefaultOptions.CampaignDispatchStrategy))
+	req.DefaultOptions.CampaignDispatchStrategy = defaultDispatchStrategy
+	req.DefaultOptions.AutomationMode = normalizeAutomationMode(req.DefaultOptions.AutomationMode)
+	req.DefaultOptions = s.applySafetyModePolicy(req.DefaultOptions)
+	if err := validateAuthProfile(req.DefaultAuthProfile); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid defaultAuthProfile: " + err.Error()})
+		return
+	}
+	existingCampaigns, err := s.repo.ListAutomationCampaigns(r.Context(), workspaceID, false, 5000)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load existing campaigns"})
+		return
+	}
+	existingByID := make(map[string]struct{}, len(existingCampaigns))
+	for _, campaign := range existingCampaigns {
+		existingByID[strings.TrimSpace(campaign.ID)] = struct{}{}
+	}
+	type syncError struct {
+		Program string `json:"program"`
+		Target  string `json:"target,omitempty"`
+		Error   string `json:"error"`
+	}
+	now := time.Now().UTC()
+	created := 0
+	updated := 0
+	skipped := 0
+	errorsOut := make([]syncError, 0)
+	campaignIDs := make([]string, 0)
+	seenCampaignIDs := map[string]struct{}{}
+	for _, program := range req.Programs {
+		programName := strings.TrimSpace(program.Name)
+		if programName == "" {
+			skipped++
+			errorsOut = append(errorsOut, syncError{Error: "program name is required"})
+			continue
+		}
+		targets := normalizeFlexibleStringList([]string(program.AllowedTargets))
+		if len(targets) == 0 {
+			skipped++
+			errorsOut = append(errorsOut, syncError{Program: programName, Error: "allowedTargets must include at least one URL or host"})
+			continue
+		}
+		includeHosts := normalizeFlexibleStringList([]string(program.IncludeHosts))
+		excludeHosts := normalizeFlexibleStringList([]string(program.ExcludeHosts))
+		excludePaths := normalizeFlexibleStringList([]string(program.ExcludePaths))
+		programRules := normalizeFlexibleStringList([]string(program.ProgramRules))
+		if !program.AllowDestructive {
+			programRules = normalizeFlexibleStringList(append(programRules, "no destructive testing"))
+		}
+		for _, rawTarget := range targets {
+			targetInput := normalizeProgramSyncTarget(rawTarget)
+			target, _, err := normalizeAndValidateTarget(targetInput)
+			if err != nil {
+				skipped++
+				errorsOut = append(errorsOut, syncError{Program: programName, Target: rawTarget, Error: err.Error()})
+				continue
+			}
+			if err := safety.ValidateOutboundURL(target); err != nil {
+				skipped++
+				errorsOut = append(errorsOut, syncError{Program: programName, Target: target, Error: "target blocked by outbound safety policy"})
+				continue
+			}
+			intervalMin := program.IntervalMin
+			if intervalMin <= 0 {
+				intervalMin = defaultInterval
+			}
+			if intervalMin < 5 || intervalMin > 10080 {
+				skipped++
+				errorsOut = append(errorsOut, syncError{Program: programName, Target: target, Error: "intervalMin must be between 5 and 10080"})
+				continue
+			}
+			scheduleType := normalizeScheduleType(firstNonEmpty(program.ScheduleType, defaultScheduleType))
+			scheduleValue := strings.TrimSpace(firstNonEmpty(program.ScheduleValue, defaultScheduleValue))
+			runWindow := strings.TrimSpace(firstNonEmpty(program.RunWindow, defaultRunWindow))
+			blackoutWindows := append([]string(nil), defaultBlackoutWindows...)
+			if len(program.BlackoutWindows) > 0 {
+				blackoutWindows = normalizeFlexibleStringList([]string(program.BlackoutWindows))
+			}
+			if err := validateCampaignSchedule(scheduleType, scheduleValue, runWindow, blackoutWindows); err != nil {
+				skipped++
+				errorsOut = append(errorsOut, syncError{Program: programName, Target: target, Error: err.Error()})
+				continue
+			}
+			options := req.DefaultOptions
+			options.AutomationMode = normalizeAutomationMode(firstNonEmpty(program.Options.AutomationMode, options.AutomationMode))
+			options.CampaignDispatchStrategy = normalizeCampaignDispatchStrategy(firstNonEmpty(program.Options.CampaignDispatchStrategy, options.CampaignDispatchStrategy))
+			if program.Options.MinExpectedROIUSD > 0 {
+				options.MinExpectedROIUSD = program.Options.MinExpectedROIUSD
+			}
+			if program.Options.RescanIntervalMinutes > 0 {
+				options.RescanIntervalMinutes = program.Options.RescanIntervalMinutes
+			}
+			if program.Options.MaxPerTargetConcurrency > 0 {
+				options.MaxPerTargetConcurrency = program.Options.MaxPerTargetConcurrency
+			}
+			if program.Options.MaxAutomationConcurrency > 0 {
+				options.MaxAutomationConcurrency = program.Options.MaxAutomationConcurrency
+			}
+			if program.Options.MaxExploitAttempts > 0 {
+				options.MaxExploitAttempts = program.Options.MaxExploitAttempts
+			}
+			if program.Options.DailyScanLimit > 0 {
+				options.DailyScanLimit = program.Options.DailyScanLimit
+			}
+			if program.Options.DailyRuntimeLimitMinutes > 0 {
+				options.DailyRuntimeLimitMinutes = program.Options.DailyRuntimeLimitMinutes
+			}
+			if program.Options.DailyProbeLimit > 0 {
+				options.DailyProbeLimit = program.Options.DailyProbeLimit
+			}
+			options = enforceDisallowedTests(options, nil, programRules)
+			if !program.AllowDestructive {
+				options.UseXSSMapIntegration = false
+				options.UseSQLMapIntegration = false
+				options.UseCommixIntegration = false
+				options.AggressiveExploitation = false
+			}
+			options = s.applySafetyModePolicy(options)
+			policyPack := normalizePolicyPackName(firstNonEmpty(program.PolicyPack, defaultPolicyPack))
+			options, policyVersion := s.applyAutomationPolicyPack(r.Context(), workspaceID, policyPack, options)
+			options.MinExpectedROIUSD = maxFloat(options.MinExpectedROIUSD, s.defaultMinROI)
+			authProfile := req.DefaultAuthProfile
+			if hasAuthorizationProfile(program.AuthProfile) {
+				authProfile = program.AuthProfile
+			}
+			if err := validateAuthProfile(authProfile); err != nil {
+				skipped++
+				errorsOut = append(errorsOut, syncError{Program: programName, Target: target, Error: err.Error()})
+				continue
+			}
+			scanScope := model.ScanScope{
+				IncludeHosts: includeHosts,
+				ExcludeHosts: excludeHosts,
+				ExcludePaths: excludePaths,
+				ProgramRules: programRules,
+			}
+			scanScope = scope.Normalize(target, scanScope)
+			if !scope.IsURLInScope(target, scanScope) {
+				skipped++
+				errorsOut = append(errorsOut, syncError{Program: programName, Target: target, Error: "target is out of configured scope profile"})
+				continue
+			}
+			active := req.DefaultActive
+			if program.Active != nil {
+				active = *program.Active
+			}
+			approval := req.AuthorizationApproval
+			if hasApprovalMetadata(program.AuthorizationApproval) {
+				approval = program.AuthorizationApproval
+			}
+			evidence := req.AuthorizationEvidence
+			if len(program.AuthorizationEvidence) > 0 {
+				evidence = program.AuthorizationEvidence
+			}
+			evidence = normalizeAuthorizationEvidence(evidence)
+			validationReq := model.AutomationCampaignUpsertRequest{
+				Active:                active,
+				AuthorizationApproval: approval,
+				AuthorizationEvidence: evidence,
+			}
+			if err := validateCampaignAuthorization(validationReq, now); err != nil {
+				skipped++
+				errorsOut = append(errorsOut, syncError{Program: programName, Target: target, Error: err.Error()})
+				continue
+			}
+			nextRunAt := time.Time{}
+			if active {
+				nextRunAt = computeNextCampaignRun(now, model.AutomationCampaignUpsertRequest{
+					IntervalMin:     intervalMin,
+					ScheduleType:    scheduleType,
+					ScheduleValue:   scheduleValue,
+					RunWindow:       runWindow,
+					BlackoutWindows: blackoutWindows,
+				})
+			}
+			campaignID := syncedCampaignID(workspaceID, programName, target)
+			campaign := model.AutomationCampaign{
+				ID:                    campaignID,
+				Target:                target,
+				WorkspaceID:           workspaceID,
+				RequestedBy:           requesterFromRequest(r),
+				PolicyPack:            policyPack,
+				PolicyVersion:         policyVersion,
+				AuthorizationApproval: approval,
+				AuthorizationEvidence: evidence,
+				Name:                  firstNonEmpty(strings.TrimSpace(program.Description), strings.TrimSpace(program.Notes), fmt.Sprintf("%s campaign", programName)),
+				ProgramName:           programName,
+				IntervalMin:           intervalMin,
+				ScheduleType:          scheduleType,
+				ScheduleValue:         scheduleValue,
+				RunWindow:             runWindow,
+				BlackoutWindows:       blackoutWindows,
+				NextRunAt:             nextRunAt,
+				MaxAttempts:           3,
+				Active:                active,
+				AuthProfile:           authProfile,
+				Options:               options,
+				Scope:                 scanScope,
+				CreatedAt:             now,
+				UpdatedAt:             now,
+			}
+			campaign.AuthorizationDigest = campaignAuthorizationDigest(campaign)
+			if !active {
+				campaign.NextRunAt = time.Time{}
+			}
+			_, existed := existingByID[campaignID]
+			if err := s.repo.UpsertAutomationCampaign(r.Context(), campaign); err != nil {
+				skipped++
+				errorsOut = append(errorsOut, syncError{Program: programName, Target: target, Error: "failed to save automation campaign"})
+				continue
+			}
+			if existed {
+				updated++
+			} else {
+				created++
+				existingByID[campaignID] = struct{}{}
+			}
+			if _, seen := seenCampaignIDs[campaignID]; !seen {
+				campaignIDs = append(campaignIDs, campaignID)
+				seenCampaignIDs[campaignID] = struct{}{}
+			}
+		}
+	}
+	status := http.StatusOK
+	if created+updated == 0 && len(errorsOut) > 0 {
+		status = http.StatusBadRequest
+	}
+	writeJSON(w, status, map[string]any{
+		"status":      "synced",
+		"created":     created,
+		"updated":     updated,
+		"skipped":     skipped,
+		"campaignIds": campaignIDs,
+		"errors":      errorsOut,
+	})
+}
+
+func splitFlexibleList(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n' || r == '\r'
+	})
+	return normalizeFlexibleStringList(parts)
+}
+
+func normalizeFlexibleStringList(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(values))
+	seen := map[string]struct{}{}
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func normalizeProgramSyncTarget(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "://") {
+		return raw
+	}
+	return "https://" + raw
+}
+
+func hasApprovalMetadata(approval model.AuthorizationApproval) bool {
+	return strings.TrimSpace(approval.ApprovedBy) != "" ||
+		strings.TrimSpace(approval.ApproverRole) != "" ||
+		strings.TrimSpace(approval.ApprovalTicket) != "" ||
+		strings.TrimSpace(approval.Signature) != "" ||
+		strings.TrimSpace(approval.SignatureMethod) != "" ||
+		strings.TrimSpace(approval.Notes) != "" ||
+		!approval.ApprovedAt.IsZero()
+}
+
+func syncedCampaignID(workspaceID, programName, target string) string {
+	input := strings.ToLower(strings.TrimSpace(workspaceID) + "|" + strings.TrimSpace(programName) + "|" + strings.TrimSpace(target))
+	sum := sha256.Sum256([]byte(input))
+	slug := strings.ToLower(strings.Trim(sanitizeEnvToken(programName), "_"))
+	if slug == "" {
+		slug = "program"
+	}
+	if len(slug) > 24 {
+		slug = slug[:24]
+	}
+	return fmt.Sprintf("sync-%s-%s", slug, hex.EncodeToString(sum[:8]))
+}
+
 func (s *Server) handleAutomationCampaignAuthorizationExport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -1718,6 +2122,15 @@ func normalizeAutomationMode(mode string) string {
 	}
 }
 
+func normalizeCampaignDispatchStrategy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "oldest", "oldest-last-run", "oldest_last_run":
+		return "oldest_last_run"
+	default:
+		return "due_time"
+	}
+}
+
 func normalizeScheduleType(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "daily", "weekly", "cron":
@@ -2140,6 +2553,7 @@ func (s *Server) runCampaignScheduler(ctx context.Context) {
 		if err != nil || len(campaigns) == 0 {
 			continue
 		}
+		campaigns = prioritizeDueCampaigns(campaigns)
 		for _, c := range campaigns {
 			if ctx.Err() != nil {
 				return
@@ -2283,6 +2697,53 @@ func (s *Server) runCampaignScheduler(ctx context.Context) {
 			}(c, jobID, runKey, ctx)
 		}
 	}
+}
+
+func campaignDueAtForDispatch(c model.AutomationCampaign) time.Time {
+	if c.NextRetryAt != nil && !c.NextRetryAt.IsZero() {
+		return c.NextRetryAt.UTC()
+	}
+	return c.NextRunAt.UTC()
+}
+
+func campaignLastRunAnchor(c model.AutomationCampaign) time.Time {
+	if c.LastRunAt != nil && !c.LastRunAt.IsZero() {
+		return c.LastRunAt.UTC()
+	}
+	if !c.CreatedAt.IsZero() {
+		return c.CreatedAt.UTC()
+	}
+	return time.Time{}
+}
+
+func prioritizeDueCampaigns(campaigns []model.AutomationCampaign) []model.AutomationCampaign {
+	if len(campaigns) <= 1 {
+		return campaigns
+	}
+	out := append([]model.AutomationCampaign(nil), campaigns...)
+	sort.SliceStable(out, func(i, j int) bool {
+		left := out[i]
+		right := out[j]
+		leftStrategy := normalizeCampaignDispatchStrategy(left.Options.CampaignDispatchStrategy)
+		rightStrategy := normalizeCampaignDispatchStrategy(right.Options.CampaignDispatchStrategy)
+		if leftStrategy != rightStrategy {
+			return leftStrategy == "oldest_last_run"
+		}
+		if leftStrategy == "oldest_last_run" {
+			leftAnchor := campaignLastRunAnchor(left)
+			rightAnchor := campaignLastRunAnchor(right)
+			if !leftAnchor.Equal(rightAnchor) {
+				return leftAnchor.Before(rightAnchor)
+			}
+		}
+		leftDue := campaignDueAtForDispatch(left)
+		rightDue := campaignDueAtForDispatch(right)
+		if !leftDue.Equal(rightDue) {
+			return leftDue.Before(rightDue)
+		}
+		return strings.TrimSpace(left.ID) < strings.TrimSpace(right.ID)
+	})
+	return out
 }
 
 func (s *Server) syncAutomationTickets(ctx context.Context, target string, findings []model.Finding) (int, int) {

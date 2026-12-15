@@ -19,16 +19,16 @@
 FROM projectdiscovery/subfinder:v2.17.0   AS subfinder
 FROM projectdiscovery/httpx:v1.12.0        AS httpx
 FROM projectdiscovery/cloudlist:v1.5.1    AS cloudlist
-FROM projectdiscovery/naabu:v2.7.0        AS naabu
+FROM projectdiscovery/naabu:v2.8.0        AS naabu
 FROM projectdiscovery/dnsx:v1.2.2         AS dnsx
 FROM projectdiscovery/shuffledns:v1.0.8   AS shuffledns
-FROM projectdiscovery/katana:v1.8.0       AS katana
+FROM projectdiscovery/katana:v1.9.0       AS katana
 FROM projectdiscovery/tlsx:v1.5.0         AS tlsx
 FROM projectdiscovery/cdncheck:v1.4.0    AS cdncheck
 FROM projectdiscovery/asnmap:v1.2.0       AS asnmap
-FROM projectdiscovery/vulnx:v1.0.0        AS vulnx
+FROM projectdiscovery/vulnx:v2.1.0        AS vulnx
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates libc6-compat
 

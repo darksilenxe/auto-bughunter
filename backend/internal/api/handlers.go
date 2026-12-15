@@ -473,6 +473,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/automation/report", s.handleAutomationReport)
 	mux.HandleFunc("/api/automation/tickets", s.handleAutomationTickets)
 	mux.HandleFunc("/api/automation/campaigns", s.handleAutomationCampaigns)
+	mux.HandleFunc("/api/automation/program-sync", s.handleAutomationProgramSync)
 	mux.HandleFunc("/api/automation/campaign-authorization-export", s.handleAutomationCampaignAuthorizationExport)
 	mux.HandleFunc("/api/automation/roi-overrides", s.handleAutomationROIOverrides)
 	mux.HandleFunc("/api/automation/policy-packs", s.handleAutomationPolicyPacks)
